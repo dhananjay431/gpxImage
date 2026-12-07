@@ -2,6 +2,8 @@
   'use strict';
 
   const MAX_FILE_BYTES = 20 * 1024 * 1024;
+  const MAX_KML_BYTES = 50 * 1024 * 1024;
+  const MAX_ARCHIVE_KML_BYTES = 100 * 1024 * 1024;
   const MAX_POINTS = 250000;
   const EXPORT_PADDING = 36;
   const $ = (selector) => document.querySelector(selector);
@@ -14,6 +16,9 @@
   let routes = [];
   let routeLayers = [];
   let endpointMarkers = [];
+  let converterLayers = [];
+  let converterFiles = [];
+  let converterPreview = [];
   let toastTimer;
   const resolutionPresets = {
     '16:9': [
@@ -211,6 +216,246 @@
     $('#save-state').textContent = routes.length ? `${routes.length} route${routes.length === 1 ? '' : 's'} loaded · PNG ready` : 'Ready for your route';
   }
 
+  async function unzipKmz(file) {
+    const buffer = await file.arrayBuffer();
+    const view = new DataView(buffer);
+    let endOffset = -1;
+    for (let offset = Math.max(0, view.byteLength - 65557); offset <= view.byteLength - 22; offset += 1) {
+      if (view.getUint32(offset, true) === 0x06054b50) endOffset = offset;
+    }
+    if (endOffset < 0) throw new Error('The file is not a valid KMZ archive.');
+    const entryCount = view.getUint16(endOffset + 10, true);
+    if (entryCount > 1000) throw new Error('The archive contains too many entries (maximum 1,000).');
+    let cursor = view.getUint32(endOffset + 16, true);
+    const decoder = new TextDecoder();
+    const entries = [];
+    let totalKmlBytes = 0;
+    for (let index = 0; index < entryCount; index += 1) {
+      if (cursor + 46 > view.byteLength) throw new Error('The archive directory is damaged.');
+      if (view.getUint32(cursor, true) !== 0x02014b50) throw new Error('The KMZ archive is damaged.');
+      const method = view.getUint16(cursor + 10, true);
+      const compressedSize = view.getUint32(cursor + 20, true);
+      const nameLength = view.getUint16(cursor + 28, true);
+      const extraLength = view.getUint16(cursor + 30, true);
+      const commentLength = view.getUint16(cursor + 32, true);
+      const localOffset = view.getUint32(cursor + 42, true);
+      if (cursor + 46 + nameLength + extraLength + commentLength > view.byteLength) throw new Error('The archive directory is damaged.');
+      const name = decoder.decode(new Uint8Array(buffer, cursor + 46, nameLength));
+      cursor += 46 + nameLength + extraLength + commentLength;
+      const isKml = /\.kml$/i.test(name);
+      if (!isKml || name.endsWith('/')) continue;
+      if (localOffset + 30 > view.byteLength || view.getUint32(localOffset, true) !== 0x04034b50) throw new Error('The KMZ archive is damaged.');
+      const dataOffset = localOffset + 30 + view.getUint16(localOffset + 26, true) + view.getUint16(localOffset + 28, true);
+      if (dataOffset + compressedSize > view.byteLength) throw new Error('The KMZ archive is damaged.');
+      const compressed = new Uint8Array(buffer, dataOffset, compressedSize);
+      let contents;
+      if (method === 0) contents = compressed;
+      else if (method === 8 && typeof DecompressionStream !== 'undefined') {
+        const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+        contents = new Uint8Array(await new Response(stream).arrayBuffer());
+      } else throw new Error('This browser cannot decompress this KMZ archive. Try a current version of Chrome, Edge, or Firefox.');
+      if (contents.byteLength > MAX_KML_BYTES) throw new Error(`${name} expands beyond the 50 MB per-document limit.`);
+      totalKmlBytes += contents.byteLength;
+      if (totalKmlBytes > MAX_ARCHIVE_KML_BYTES) throw new Error('KML documents in an archive may expand to a maximum of 100 MB total.');
+      entries.push({ name, text: decoder.decode(contents) });
+    }
+    if (!entries.length) throw new Error('No KML document was found inside this KMZ file.');
+    return entries;
+  }
+
+  function parseKml(kmlText) {
+    const xml = new DOMParser().parseFromString(kmlText, 'application/xml');
+    if (xml.querySelector('parsererror')) throw new Error('The file contains invalid KML.');
+    const result = { tracks: [], points: [] };
+    const parseCoordinates = (text) => text.trim().split(/\s+/).map((tuple) => {
+      const [longitude, latitude, elevation] = tuple.split(',').map(Number);
+      if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) return null;
+      return { latitude, longitude, elevation: Number.isFinite(elevation) ? elevation : null };
+    }).filter(Boolean);
+    const children = (node, localName) => [...node.children].filter((child) => child.localName === localName);
+    const coordinatesIn = (node) => {
+      const coordinatesNode = [...node.getElementsByTagNameNS('*', 'coordinates')][0];
+      if (coordinatesNode) return parseCoordinates(coordinatesNode.textContent);
+      const times = [...node.getElementsByTagNameNS('*', 'when')].map((when) => when.textContent.trim());
+      return [...node.getElementsByTagNameNS('*', 'coord')].map((coord, index) => {
+        const [longitude, latitude, elevation] = coord.textContent.trim().split(/\s+/).map(Number);
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) return null;
+        const time = times[index] && Number.isFinite(Date.parse(times[index])) ? new Date(times[index]).toISOString() : null;
+        return { latitude, longitude, elevation: Number.isFinite(elevation) ? elevation : null, time };
+      }).filter(Boolean);
+    };
+    const visitGeometry = (geometry, name) => {
+      if (geometry.localName === 'MultiGeometry') {
+        children(geometry, 'Point').concat(children(geometry, 'LineString'), children(geometry, 'Track'), children(geometry, 'Polygon'), children(geometry, 'MultiGeometry')).forEach((child) => visitGeometry(child, name));
+      } else if (geometry.localName === 'Point') {
+        result.points.push(...coordinatesIn(geometry).map((point) => ({ ...point, name })));
+      } else if (geometry.localName === 'LineString' || geometry.localName === 'Track') {
+        const coordinates = coordinatesIn(geometry);
+        if (coordinates.length >= 2) result.tracks.push({ name, coordinates, polygon: false });
+      } else if (geometry.localName === 'Polygon') {
+        const rings = [...geometry.getElementsByTagNameNS('*', 'LinearRing')];
+        rings.forEach((ring, index) => {
+          const coordinates = coordinatesIn(ring);
+          if (coordinates.length >= 3) result.tracks.push({ name: index ? `${name} (inner boundary ${index})` : `${name} (boundary)`, coordinates, polygon: true });
+        });
+      }
+    };
+    for (const placemark of xml.getElementsByTagNameNS('*', 'Placemark')) {
+      const name = placemark.getElementsByTagNameNS('*', 'name')[0]?.textContent.trim() || `Feature ${result.tracks.length + result.points.length + 1}`;
+      const geometries = [...placemark.children].filter((child) => ['Point', 'LineString', 'Track', 'Polygon', 'MultiGeometry'].includes(child.localName));
+      geometries.forEach((geometry) => visitGeometry(geometry, name));
+    }
+    if (!result.tracks.length && !result.points.length) throw new Error('No supported point, line or polygon features were found.');
+    return result;
+  }
+
+  function featureCollectionToGpx(collection, options) {
+    const escapeXml = (value) => String(value).replace(/[<>&"']/g, (char) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[char]);
+    const tag = (point, name) => `<${name} lat="${point.latitude}" lon="${point.longitude}">${point.elevation === null ? '' : `<ele>${point.elevation}</ele>`}${point.time ? `<time>${escapeXml(point.time)}</time>` : ''}</${name}>`;
+    const points = options.includePoints ? collection.points.map((point) => `<wpt lat="${point.latitude}" lon="${point.longitude}">${point.elevation === null ? '' : `<ele>${point.elevation}</ele>`}${point.time ? `<time>${escapeXml(point.time)}</time>` : ''}<name>${escapeXml(point.name)}</name></wpt>`).join('') : '';
+    const lines = collection.tracks.filter((line) => options.includePolygons || !line.polygon).map((line) => options.lineOutput === 'route'
+      ? `<rte><name>${escapeXml(line.name)}</name>${line.coordinates.map((point) => tag(point, 'rtept')).join('')}</rte>`
+      : `<trk><name>${escapeXml(line.name)}</name><trkseg>${line.coordinates.map((point) => tag(point, 'trkpt')).join('')}</trkseg></trk>`).join('');
+    if (!points && !lines) throw new Error('No features match the selected conversion options.');
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Trailframe KMZ Converter" xmlns="http://www.topografix.com/GPX/1/1">${points}${lines}</gpx>`;
+  }
+
+  async function readConversionInput(file) {
+    const lowerName = file.name.toLowerCase();
+    if (lowerName.endsWith('.kml')) return [{ name: file.name, text: await file.text() }];
+    if (lowerName.endsWith('.kmz') || lowerName.endsWith('.zip')) return unzipKmz(file);
+    throw new Error('Choose a .kmz, .kml, or .zip file.');
+  }
+
+  function updateConverterReview() {
+    converterLayers.forEach((layer) => layer.remove());
+    converterLayers = [];
+    const features = converterPreview.flatMap((item) => [...item.data.tracks.map((feature) => ({ ...feature, source: item.name })), ...item.data.points.map((feature) => ({ coordinates: [feature], name: feature.name, point: true, source: item.name }))]);
+    $('#converter-file-list').replaceChildren(...converterFiles.map((item) => {
+      const row = document.createElement('div');
+      row.className = 'converter-file';
+      const filename = document.createElement('span');
+      filename.textContent = item.name;
+      filename.title = item.name;
+      const count = document.createElement('small');
+      count.textContent = item.error || `${item.kmlCount} KML · ${item.featureCount} features`;
+      row.append(filename, count);
+      return row;
+    }));
+    const pointCount = converterPreview.reduce((sum, item) => sum + item.data.points.length, 0);
+    const lineCount = converterPreview.reduce((sum, item) => sum + item.data.tracks.filter((line) => !line.polygon).length, 0);
+    const polygonCount = converterPreview.reduce((sum, item) => sum + item.data.tracks.filter((line) => line.polygon).length, 0);
+    $('#converter-summary').textContent = `${converterPreview.length} file${converterPreview.length === 1 ? '' : 's'} reviewed · ${pointCount} points · ${lineCount} lines · ${polygonCount} polygon boundaries`;
+    $('#download-converted').disabled = !converterPreview.length;
+    $('#converter-review').hidden = converterFiles.length === 0;
+    for (const feature of features) {
+      if (feature.point) converterLayers.push(L.circleMarker([feature.coordinates[0].latitude, feature.coordinates[0].longitude], { radius: 5, color: '#287752', fillOpacity: 0.85 }).bindTooltip(feature.name).addTo(map));
+      else converterLayers.push(L.polyline(feature.coordinates.map((point) => [point.latitude, point.longitude]), { color: feature.polygon ? '#e3944a' : '#287752', weight: 3, dashArray: feature.polygon ? '6 5' : null }).bindTooltip(`${feature.source} · ${feature.name}`).addTo(map));
+    }
+    const boundsPoints = features.flatMap((feature) => feature.coordinates.map((point) => [point.latitude, point.longitude]));
+    if (boundsPoints.length) map.fitBounds(L.latLngBounds(boundsPoints), { padding: [70, 70], maxZoom: 15 });
+  }
+
+  async function convertKmzFiles(files) {
+    const selectedFiles = [...files];
+    if (!selectedFiles.length) return;
+    converterFiles = [];
+    converterPreview = [];
+    $('#converter-review').hidden = true;
+    $('#save-state').textContent = `Reviewing ${selectedFiles.length} input file${selectedFiles.length === 1 ? '' : 's'}…`;
+    for (const file of selectedFiles) {
+      if (file.size > MAX_FILE_BYTES) {
+        converterFiles.push({ name: file.name, error: 'Larger than 20 MB', kmlCount: 0, featureCount: 0 });
+        continue;
+      }
+      try {
+        const kmlEntries = await readConversionInput(file);
+        const parsedEntries = kmlEntries.map((entry) => ({ name: entry.name, data: parseKml(entry.text) }));
+        const features = parsedEntries.reduce((sum, entry) => sum + entry.data.tracks.length + entry.data.points.length, 0);
+        converterFiles.push({ name: file.name, kmlCount: parsedEntries.length, featureCount: features });
+        converterPreview.push(...parsedEntries.map((entry) => ({ ...entry, name: `${file.name} · ${entry.name}` })));
+      } catch (error) {
+        converterFiles.push({ name: file.name, error: error.message || 'Could not read file', kmlCount: 0, featureCount: 0 });
+      }
+    }
+    const uniqueNames = new Map();
+    for (const item of converterPreview) {
+      const base = item.name.replace(/\.[^.]+$/, '').replace(/[^a-z0-9-_]+/gi, '-') || 'converted';
+      const count = uniqueNames.get(base) || 0;
+      uniqueNames.set(base, count + 1);
+      item.outputName = `${base}${count ? `-${count + 1}` : ''}.gpx`;
+    }
+    updateConverterReview();
+    $('#save-state').textContent = converterPreview.length ? 'Conversion ready · review features and options' : 'No convertible features found';
+    if (!converterPreview.length) toast('No convertible KML features found in the selected files.');
+    else toast(`Reviewed ${converterPreview.length} KML document${converterPreview.length === 1 ? '' : 's'}. Choose options, then download the ZIP.`);
+  }
+
+  function crc32(bytes) {
+    let crc = -1;
+    for (const byte of bytes) {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+    return (crc ^ -1) >>> 0;
+  }
+
+  function createZip(files) {
+    const encoder = new TextEncoder();
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+    for (const file of files) {
+      const name = encoder.encode(file.name);
+      const data = encoder.encode(file.text);
+      const crc = crc32(data);
+      const local = new Uint8Array(30 + name.length);
+      const localView = new DataView(local.buffer);
+      localView.setUint32(0, 0x04034b50, true); localView.setUint16(4, 20, true); localView.setUint16(6, 0x0800, true);
+      localView.setUint32(14, crc, true); localView.setUint32(18, data.length, true); localView.setUint32(22, data.length, true);
+      localView.setUint16(26, name.length, true); local.set(name, 30);
+      localParts.push(local, data);
+      const central = new Uint8Array(46 + name.length);
+      const centralView = new DataView(central.buffer);
+      centralView.setUint32(0, 0x02014b50, true); centralView.setUint16(4, 20, true); centralView.setUint16(6, 20, true);
+      centralView.setUint16(8, 0x0800, true); centralView.setUint32(16, crc, true); centralView.setUint32(20, data.length, true); centralView.setUint32(24, data.length, true);
+      centralView.setUint16(28, name.length, true); centralView.setUint32(42, offset, true); central.set(name, 46);
+      centralParts.push(central);
+      offset += local.length + data.length;
+    }
+    const centralSize = centralParts.reduce((sum, part) => sum + part.length, 0);
+    const end = new Uint8Array(22);
+    const endView = new DataView(end.buffer);
+    endView.setUint32(0, 0x06054b50, true); endView.setUint16(8, files.length, true); endView.setUint16(10, files.length, true);
+    endView.setUint32(12, centralSize, true); endView.setUint32(16, offset, true);
+    return new Blob([...localParts, ...centralParts, end], { type: 'application/zip' });
+  }
+
+  function downloadConvertedZip() {
+    const options = { lineOutput: $('#line-output').value, includePoints: $('#include-points').checked, includePolygons: $('#include-polygons').checked };
+    const outputFiles = [];
+    const errors = [];
+    for (const item of converterPreview) {
+      try {
+        const text = featureCollectionToGpx(item.data, options);
+        outputFiles.push({ name: item.outputName, text });
+      } catch (error) {
+        errors.push(`${item.name}: ${error.message}`);
+      }
+    }
+    if (!outputFiles.length) return toast(errors.join('; ') || 'No GPX files to download.');
+    const blob = createZip(outputFiles);
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'converted-gpx-files.zip';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    toast(errors.length ? `Downloaded ${outputFiles.length} GPX files in ZIP. ${errors.join('; ')}` : `Downloaded ${outputFiles.length} separate GPX files in ZIP.`);
+  }
+
   function mercatorPoint(latitude, longitude) {
     const clamped = Math.max(-85.05112878, Math.min(85.05112878, latitude));
     const radians = clamped * Math.PI / 180;
@@ -319,6 +564,12 @@
     handleFiles(event.currentTarget.files || []);
     event.currentTarget.value = '';
   });
+  $('#convert-kmz').addEventListener('click', () => $('#kmz-files').click());
+  $('#kmz-files').addEventListener('change', (event) => {
+    convertKmzFiles(event.currentTarget.files || []);
+    event.currentTarget.value = '';
+  });
+  $('#download-converted').addEventListener('click', downloadConvertedZip);
   const dropZone = $('#drop-zone');
   dropZone.addEventListener('dragover', (event) => { event.preventDefault(); dropZone.classList.add('is-over'); });
   dropZone.addEventListener('dragleave', () => dropZone.classList.remove('is-over'));
@@ -341,7 +592,7 @@
   $('#route-color').addEventListener('input', (event) => {
     exportSettings.color = event.currentTarget.value;
     $('#color-value').textContent = exportSettings.color.toUpperCase();
-    if (route) renderRoute();
+    if (routes.length) renderRoute();
   });
   $('#line-width').addEventListener('input', (event) => {
     exportSettings.lineWidth = Number(event.currentTarget.value);

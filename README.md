@@ -15,6 +15,7 @@ Open `http://localhost:8000`. An internet connection is required for Leaflet and
 ## Features
 
 - Select or drag and drop multiple GPX files (up to 20 MB and 250,000 valid points per file). Routes can be removed individually or cleared together.
+- Convert `.kmz`, `.kml`, and `.zip` files in your browser. Review point, line, and polygon-boundary features on the map, choose GPX tracks or routes, include point placemarks as waypoints, and optionally export polygon boundaries as tracks. Each KML document becomes a separate `.gpx` inside one downloaded ZIP. Inputs are processed locally and limited to 20 MB each; 7z and server-side processing are not supported. Compressed KMZ/ZIP requires browser `DecompressionStream` support.
 - See all track paths, start and finish markers, combined distance, total track point count, and available elevation gain on OSM.
 - Fit the map view to the imported route.
 - Download a transparent-background PNG of the route. Choose from 9 aspect ratios and listed standard resolutions, set line color and width, and optionally include start/finish dots.

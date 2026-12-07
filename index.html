@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="export-presets.css">
+  <link rel="stylesheet" href="converter.css">
 </head>
 <body>
   <header class="topbar">
@@ -27,6 +28,23 @@
         <input id="gpx-file" type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml" multiple hidden>
         <span class="upload-icon">↑</span><span class="drop-title">Drop GPX files here</span><span class="drop-hint">or <span>browse files</span></span><span class="file-limit">Select or drop multiple · up to 20 MB each</span>
       </label>
+
+      <section class="converter-card" aria-labelledby="converter-title">
+        <div><p class="eyebrow">FILE CONVERTER · 1 / 4</p><h2 id="converter-title">KMZ to GPX</h2><p>Select KMZ, KML or ZIP files. Review their features, choose conversion options, then download GPX files in a ZIP.</p></div>
+        <input id="kmz-files" type="file" accept=".kmz,.kml,.zip,application/vnd.google-earth.kmz,application/vnd.google-earth.kml+xml,application/zip,application/xml,text/xml" multiple hidden>
+        <button id="convert-kmz" class="settings-button" type="button">Choose files <span class="settings-chevron">↑</span></button>
+        <span class="converter-hint">KMZ / KML / ZIP · up to 20 MB each · local only · no 7z</span>
+        <div id="converter-review" class="converter-review" hidden>
+          <p class="eyebrow">2 / 4 · REVIEW &amp; MAP EXTENT</p>
+          <div id="converter-file-list" class="converter-file-list"></div>
+          <p id="converter-summary" class="converter-summary"></p>
+          <p class="eyebrow converter-step">3 / 4 · CONVERSION OPTIONS</p>
+          <label class="converter-option">Lines as <select id="line-output"><option value="track">GPX tracks</option><option value="route">GPX routes</option></select></label>
+          <label class="converter-option"><input id="include-points" type="checkbox" checked> Export point placemarks as GPX waypoints</label>
+          <label class="converter-option"><input id="include-polygons" type="checkbox"> Export polygon boundaries as tracks</label>
+          <button id="download-converted" class="primary-button converter-download" type="button">Download GPX files as ZIP</button>
+        </div>
+      </section>
 
       <div id="route-info" class="route-info" hidden>
         <button id="clear-routes" class="clear-button" type="button">Remove all routes</button>
