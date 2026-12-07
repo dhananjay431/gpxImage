@@ -24,14 +24,14 @@
       <div class="panel-heading"><p class="eyebrow">YOUR TRACK</p><h1>Make the route<br>the whole story.</h1><p class="intro">Bring in a GPX recording. We’ll put it on the map—and make a clean transparent route graphic to download.</p></div>
 
       <label id="drop-zone" class="drop-zone" for="gpx-file" tabindex="0">
-        <input id="gpx-file" type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml" hidden>
-        <span class="upload-icon">↑</span><span class="drop-title">Drop a GPX file here</span><span class="drop-hint">or <span>browse files</span></span><span class="file-limit">GPX · up to 20 MB</span>
+        <input id="gpx-file" type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml" multiple hidden>
+        <span class="upload-icon">↑</span><span class="drop-title">Drop GPX files here</span><span class="drop-hint">or <span>browse files</span></span><span class="file-limit">Select or drop multiple · up to 20 MB each</span>
       </label>
 
       <div id="route-info" class="route-info" hidden>
-        <div class="route-info-heading"><span class="route-symbol">⌁</span><div class="route-file-copy"><span id="file-name" class="file-name"></span><span id="route-distance" class="route-distance"></span></div><button id="clear-route" class="clear-button" type="button" aria-label="Remove route">×</button></div>
-        <div class="route-stats"><div><span class="stat-value" id="point-count">—</span><span class="stat-label">TRACK POINTS</span></div><div><span class="stat-value" id="route-ascent">—</span><span class="stat-label">ELEVATION</span></div></div>
-        <div class="endpoints"><div><i class="endpoint-dot start-dot"></i><span id="start-label">Start</span></div><div><i class="endpoint-dot finish-dot"></i><span id="finish-label">Finish</span></div></div>
+        <button id="clear-routes" class="clear-button" type="button">Remove all routes</button>
+        <div id="route-list"></div>
+        <div class="route-stats"><div><span class="stat-value" id="point-count">—</span><span class="stat-label">TRACK POINTS</span></div><div><span class="stat-value" id="route-ascent">—</span><span class="stat-label">ELEVATION GAIN</span></div></div>
       </div>
 
       <section class="export-card"><p class="eyebrow">TRANSPARENT EXPORT</p><h2>Your route, no background.</h2><p>Download a high-resolution transparent PNG with the route line. Start and finish dots are optional.</p><div class="export-preview"><span class="checker-sample"><i></i></span><span>Transparent PNG <b>·</b> <span id="selected-dimensions">1920 × 1080</span></span></div><button id="export-settings" class="settings-button" type="button"><span>⚙</span> Aspect ratio &amp; resolution <span class="settings-chevron">⌄</span></button></section>

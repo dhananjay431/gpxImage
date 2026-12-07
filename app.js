@@ -11,10 +11,9 @@
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>',
   }).addTo(map);
 
-  let route = null;
-  let routeLayer = null;
-  let startMarker = null;
-  let finishMarker = null;
+  let routes = [];
+  let routeLayers = [];
+  let endpointMarkers = [];
   let toastTimer;
   const resolutionPresets = {
     '16:9': [
@@ -101,70 +100,115 @@
   }
 
   function renderRoute() {
-    if (!route) return;
-    if (routeLayer) routeLayer.remove();
-    if (startMarker) startMarker.remove();
-    if (finishMarker) finishMarker.remove();
-
-    routeLayer = L.polyline(route.coordinates, {
-      color: exportSettings.color,
-      weight: exportSettings.lineWidth,
-      opacity: 0.94,
-      lineCap: 'round',
-      lineJoin: 'round',
-      smoothFactor: 1,
-    }).addTo(map);
-    startMarker = L.marker(route.coordinates[0], { icon: endpointIcon('start') }).bindTooltip('Start').addTo(map);
-    finishMarker = L.marker(route.coordinates.at(-1), { icon: endpointIcon('finish') }).bindTooltip('Finish').addTo(map);
+    routeLayers.forEach((layer) => layer.remove());
+    endpointMarkers.forEach((marker) => marker.remove());
+    routeLayers = [];
+    endpointMarkers = [];
+    routes.forEach((route) => {
+      routeLayers.push(L.polyline(route.coordinates, {
+        color: exportSettings.color,
+        weight: exportSettings.lineWidth,
+        opacity: 0.94,
+        lineCap: 'round',
+        lineJoin: 'round',
+        smoothFactor: 1,
+      }).addTo(map));
+      endpointMarkers.push(
+        L.marker(route.coordinates[0], { icon: endpointIcon('start') }).bindTooltip(`${route.name} · Start`).addTo(map),
+        L.marker(route.coordinates.at(-1), { icon: endpointIcon('finish') }).bindTooltip(`${route.name} · Finish`).addTo(map),
+      );
+    });
   }
 
   function fitRoute() {
-    if (!route) return;
-    map.fitBounds(L.latLngBounds(route.coordinates), { padding: [70, 70], maxZoom: 15 });
+    if (!routes.length) return;
+    const points = routes.flatMap((route) => route.coordinates);
+    map.fitBounds(L.latLngBounds(points), { padding: [70, 70], maxZoom: 15 });
   }
 
-  function updateRouteUI(fileName) {
-    const first = route.coordinates[0];
-    const last = route.coordinates.at(-1);
-    $('#route-info').hidden = false;
-    $('#file-name').textContent = fileName;
-    $('#file-name').title = fileName;
-    $('#route-distance').textContent = formatDistance(route.distance);
-    $('#point-count').textContent = route.coordinates.length.toLocaleString();
-    $('#route-ascent').textContent = route.elevationGain ? `${Math.round(route.elevationGain).toLocaleString()} m` : '—';
-    $('#start-label').textContent = `${first[0].toFixed(4)}, ${first[1].toFixed(4)}`;
-    $('#finish-label').textContent = `${last[0].toFixed(4)}, ${last[1].toFixed(4)}`;
-    $('#map-title').textContent = fileName.replace(/\.gpx$/i, '') || 'GPX journey';
-    $('#map-subtitle').textContent = `${formatDistance(route.distance)} · ${route.coordinates.length.toLocaleString()} track points`;
-    $('#map-status').textContent = 'TRACK LOADED';
+  function updateRouteUI() {
+    const pointCount = routes.reduce((total, route) => total + route.coordinates.length, 0);
+    const distance = routes.reduce((total, route) => total + route.distance, 0);
+    const elevationGain = routes.reduce((total, route) => total + route.elevationGain, 0);
+    const names = routes.map((route) => route.name);
+    $('#route-info').hidden = routes.length === 0;
+    $('#route-list').replaceChildren(...routes.map((route) => {
+      const item = document.createElement('div');
+      item.className = 'route-info-heading';
+      const symbol = document.createElement('span');
+      symbol.className = 'route-symbol';
+      symbol.textContent = '⌁';
+      const copy = document.createElement('div');
+      copy.className = 'route-file-copy';
+      const name = document.createElement('span');
+      name.className = 'file-name';
+      name.textContent = route.name;
+      name.title = route.name;
+      const distanceLabel = document.createElement('span');
+      distanceLabel.className = 'route-distance';
+      distanceLabel.textContent = formatDistance(route.distance);
+      const remove = document.createElement('button');
+      remove.className = 'clear-button';
+      remove.type = 'button';
+      remove.setAttribute('aria-label', `Remove ${route.name}`);
+      remove.textContent = '×';
+      remove.addEventListener('click', () => {
+        routes = routes.filter((item) => item !== route);
+        updateRouteUI();
+      });
+      copy.append(name, distanceLabel);
+      item.append(symbol, copy, remove);
+      return item;
+    }));
+    $('#point-count').textContent = pointCount.toLocaleString();
+    $('#route-ascent').textContent = elevationGain ? `${Math.round(elevationGain).toLocaleString()} m` : '—';
+    $('#map-title').textContent = routes.length === 1 ? names[0].replace(/\.gpx$/i, '') : `${routes.length} GPX routes`;
+    $('#map-subtitle').textContent = `${formatDistance(distance)} combined · ${pointCount.toLocaleString()} track points`;
+    $('#map-status').textContent = routes.length === 1 ? 'TRACK LOADED' : `${routes.length} TRACKS LOADED`;
     $('.live-dot').classList.add('is-live');
-    $('#map-empty').hidden = true;
-    $('#download-png').disabled = false;
-    $('#save-state').textContent = 'Route loaded · PNG ready';
+    $('#map-empty').hidden = routes.length > 0;
+    $('#download-png').disabled = routes.length === 0;
+    $('#save-state').textContent = routes.length ? `${routes.length} route${routes.length === 1 ? '' : 's'} loaded · PNG ready` : 'Ready for your route';
+    if (!routes.length) {
+      $('#map-title').textContent = 'A route worth remembering';
+      $('#map-subtitle').textContent = 'Your GPX track will appear here';
+      $('#map-status').textContent = 'WAITING FOR TRACK';
+      $('.live-dot').classList.remove('is-live');
+      map.setView([39.5, -98.35], 4);
+      return;
+    }
     renderRoute();
     fitRoute();
   }
 
-  async function handleFile(file) {
-    if (!file) return;
-    if (!file.name.toLowerCase().endsWith('.gpx') && file.type !== 'application/gpx+xml') {
-      toast('Please choose a .gpx file.');
-      return;
+  async function handleFiles(files) {
+    const selectedFiles = [...files];
+    if (!selectedFiles.length) return;
+    $('#save-state').textContent = `Reading ${selectedFiles.length} GPX file${selectedFiles.length === 1 ? '' : 's'}…`;
+    const loaded = [];
+    const errors = [];
+    for (const file of selectedFiles) {
+      if (!file.name.toLowerCase().endsWith('.gpx') && file.type !== 'application/gpx+xml') {
+        errors.push(`${file.name}: not a GPX file`);
+        continue;
+      }
+      if (file.size > MAX_FILE_BYTES) {
+        errors.push(`${file.name}: larger than 20 MB`);
+        continue;
+      }
+      try {
+        const parsed = parseGpx(await file.text());
+        loaded.push({ ...parsed, name: file.name });
+      } catch (error) {
+        errors.push(`${file.name}: ${error.message || 'could not read file'}`);
+      }
     }
-    if (file.size > MAX_FILE_BYTES) {
-      toast('GPX files must be 20 MB or smaller.');
-      return;
-    }
-    $('#save-state').textContent = 'Reading GPX track…';
-    try {
-      const parsed = parseGpx(await file.text());
-      route = { ...parsed, name: file.name };
-      updateRouteUI(file.name);
-      toast(`Loaded ${route.coordinates.length.toLocaleString()} track points.`);
-    } catch (error) {
-      $('#save-state').textContent = 'Could not load GPX';
-      toast(error.message || 'Could not read this GPX file.');
-    }
+    routes.push(...loaded);
+    updateRouteUI();
+    if (loaded.length && errors.length) toast(`Loaded ${loaded.length} route${loaded.length === 1 ? '' : 's'}. Skipped ${errors.length} file${errors.length === 1 ? '' : 's'}: ${errors.join('; ')}`);
+    else if (loaded.length) toast(`Loaded ${loaded.length} route${loaded.length === 1 ? '' : 's'}.`);
+    else toast(errors.join('; ') || 'Could not read GPX files.');
+    $('#save-state').textContent = routes.length ? `${routes.length} route${routes.length === 1 ? '' : 's'} loaded · PNG ready` : 'Ready for your route';
   }
 
   function mercatorPoint(latitude, longitude) {
@@ -195,7 +239,7 @@
   }
 
   function downloadPng() {
-    if (!route || route.coordinates.length < 2) return toast('Upload a GPX file first.');
+    if (!routes.length) return toast('Upload a GPX file first.');
 
     const canvas = document.createElement('canvas');
     canvas.width = exportSettings.width;
@@ -205,7 +249,8 @@
 
     // Canvas is never filled: its background remains fully transparent.
     context.clearRect(0, 0, canvas.width, canvas.height);
-    const projected = route.coordinates.map(([lat, lng]) => mercatorPoint(lat, lng));
+    const projectedRoutes = routes.map((route) => route.coordinates.map(([lat, lng]) => mercatorPoint(lat, lng)));
+    const projected = projectedRoutes.flat();
     const bounds = projected.reduce((result, [x, y]) => ({
       minX: Math.min(result.minX, x), maxX: Math.max(result.maxX, x),
       minY: Math.min(result.minY, y), maxY: Math.max(result.maxY, y),
@@ -226,13 +271,15 @@
     context.lineCap = 'round';
     context.strokeStyle = exportSettings.color;
     context.lineWidth = Math.max(1, exportSettings.lineWidth * Math.min(canvas.width, canvas.height) / 1080);
-    context.beginPath();
-    projected.forEach((coordinate, index) => {
-      const [x, y] = project(coordinate);
-      if (index === 0) context.moveTo(x, y);
-      else context.lineTo(x, y);
+    projectedRoutes.forEach((coordinates) => {
+      context.beginPath();
+      coordinates.forEach((coordinate, index) => {
+        const [x, y] = project(coordinate);
+        if (index === 0) context.moveTo(x, y);
+        else context.lineTo(x, y);
+      });
+      context.stroke();
     });
-    context.stroke();
 
     const markerRadius = Math.max(5, context.lineWidth * 1.4);
     const drawEndpoint = (coordinate, fill) => {
@@ -247,8 +294,10 @@
       context.fill();
     };
     if (exportSettings.showMarkers) {
-      drawEndpoint(projected[0], '#43a66c');
-      drawEndpoint(projected.at(-1), '#ee795e');
+      projectedRoutes.forEach((coordinates) => {
+        drawEndpoint(coordinates[0], '#43a66c');
+        drawEndpoint(coordinates.at(-1), '#ee795e');
+      });
     }
 
     canvas.toBlob((blob) => {
@@ -256,7 +305,8 @@
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `${route.name.replace(/\.gpx$/i, '').replace(/[^a-z0-9-_]+/gi, '-').replace(/^-|-$/g, '') || 'gpx-route'}-transparent.png`;
+      const baseName = routes.length === 1 ? routes[0].name.replace(/\.gpx$/i, '') : `${routes.length}-gpx-routes`;
+      link.download = `${baseName.replace(/[^a-z0-9-_]+/gi, '-').replace(/^-|-$/g, '') || 'gpx-route'}-transparent.png`;
       document.body.append(link);
       link.click();
       link.remove();
@@ -265,12 +315,15 @@
     }, 'image/png');
   }
 
-  $('#gpx-file').addEventListener('change', (event) => handleFile(event.currentTarget.files?.[0]));
+  $('#gpx-file').addEventListener('change', (event) => {
+    handleFiles(event.currentTarget.files || []);
+    event.currentTarget.value = '';
+  });
   const dropZone = $('#drop-zone');
   dropZone.addEventListener('dragover', (event) => { event.preventDefault(); dropZone.classList.add('is-over'); });
   dropZone.addEventListener('dragleave', () => dropZone.classList.remove('is-over'));
   dropZone.addEventListener('drop', (event) => {
-    event.preventDefault(); dropZone.classList.remove('is-over'); handleFile(event.dataTransfer.files?.[0]);
+    event.preventDefault(); dropZone.classList.remove('is-over'); handleFiles(event.dataTransfer.files || []);
   });
   dropZone.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); $('#gpx-file').click(); }
@@ -278,21 +331,11 @@
 
   $('#download-png').addEventListener('click', downloadPng);
   $('#fit-route').addEventListener('click', fitRoute);
-  $('#clear-route').addEventListener('click', () => {
-    route = null;
-    routeLayer?.remove(); startMarker?.remove(); finishMarker?.remove();
-    routeLayer = startMarker = finishMarker = null;
+  $('#clear-routes').addEventListener('click', () => {
+    routes = [];
     $('#route-info').hidden = true;
-    $('#map-empty').hidden = false;
-    $('#download-png').disabled = true;
-    $('#map-title').textContent = 'A route worth remembering';
-    $('#map-subtitle').textContent = 'Your GPX track will appear here';
-    $('#map-status').textContent = 'WAITING FOR TRACK';
-    $('.live-dot').classList.remove('is-live');
-    $('#save-state').textContent = 'Ready for your route';
-    map.setView([39.5, -98.35], 4);
+    updateRouteUI();
   });
-
   $('#export-settings').addEventListener('click', () => $('#settings-dialog').showModal());
   $('#aspect-ratio').addEventListener('change', (event) => populateResolutionOptions(event.currentTarget.value));
   $('#route-color').addEventListener('input', (event) => {
