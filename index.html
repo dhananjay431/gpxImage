@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f7f4">
+  <title>Trailframe — GPX Map Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="export-presets.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#" aria-label="Trailframe home"><span class="brand-mark">⌁</span><span>trailframe<span class="brand-dot">.</span></span></a>
+    <span class="top-caption">GPX MAP STUDIO</span>
+    <div class="top-actions"><span id="save-state" class="save-state">Ready for your route</span><button id="download-png" class="primary-button" disabled><span>↓</span> Download transparent PNG</button></div>
+  </header>
+
+  <main class="layout">
+    <aside class="panel">
+      <div class="panel-heading"><p class="eyebrow">YOUR TRACK</p><h1>Make the route<br>the whole story.</h1><p class="intro">Bring in a GPX recording. We’ll put it on the map—and make a clean transparent route graphic to download.</p></div>
+
+      <label id="drop-zone" class="drop-zone" for="gpx-file" tabindex="0">
+        <input id="gpx-file" type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml" hidden>
+        <span class="upload-icon">↑</span><span class="drop-title">Drop a GPX file here</span><span class="drop-hint">or <span>browse files</span></span><span class="file-limit">GPX · up to 20 MB</span>
+      </label>
+
+      <div id="route-info" class="route-info" hidden>
+        <div class="route-info-heading"><span class="route-symbol">⌁</span><div class="route-file-copy"><span id="file-name" class="file-name"></span><span id="route-distance" class="route-distance"></span></div><button id="clear-route" class="clear-button" type="button" aria-label="Remove route">×</button></div>
+        <div class="route-stats"><div><span class="stat-value" id="point-count">—</span><span class="stat-label">TRACK POINTS</span></div><div><span class="stat-value" id="route-ascent">—</span><span class="stat-label">ELEVATION</span></div></div>
+        <div class="endpoints"><div><i class="endpoint-dot start-dot"></i><span id="start-label">Start</span></div><div><i class="endpoint-dot finish-dot"></i><span id="finish-label">Finish</span></div></div>
+      </div>
+
+      <section class="export-card"><p class="eyebrow">TRANSPARENT EXPORT</p><h2>Your route, no background.</h2><p>Download a high-resolution transparent PNG with the route line. Start and finish dots are optional.</p><div class="export-preview"><span class="checker-sample"><i></i></span><span>Transparent PNG <b>·</b> <span id="selected-dimensions">1920 × 1080</span></span></div><button id="export-settings" class="settings-button" type="button"><span>⚙</span> Aspect ratio &amp; resolution <span class="settings-chevron">⌄</span></button></section>
+
+      <div class="panel-footer"><span class="footer-icon">ⓘ</span><span>Map tiles © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a></span></div>
+    </aside>
+
+    <section class="map-area" aria-label="Map preview">
+      <div id="map"></div>
+      <div id="map-empty" class="map-empty"><span class="empty-mark">⌁</span><strong>Your map starts here</strong><span>Upload a GPX to see your path on the map</span></div>
+      <div class="map-top-pill"><span class="live-dot"></span><span id="map-status">WAITING FOR TRACK</span></div>
+      <div class="map-bottom-card"><span class="map-card-icon">↗</span><span><b id="map-title">A route worth remembering</b><small id="map-subtitle">Your GPX track will appear here</small></span><button id="fit-route" type="button" title="Fit route to map" aria-label="Fit route to map">⛶</button></div>
+    </section>
+  </main>
+
+  <dialog id="settings-dialog" class="settings-dialog"><form method="dialog"><button class="dialog-close" aria-label="Close">×</button><p class="eyebrow">PNG EXPORT</p><h2>Make it yours.</h2><label class="field-label" for="aspect-ratio">Aspect ratio</label><select id="aspect-ratio"><option value="16:9">16:9 · Widescreen / YouTube</option><option value="9:16">9:16 · Vertical / Reels / Shorts</option><option value="16:10">16:10 · Productivity displays</option><option value="21:9">21:9 · Ultrawide</option><option value="32:9">32:9 · Super-ultrawide</option><option value="4:3">4:3 · Classic / iPad</option><option value="3:2">3:2 · Photo / Surface</option><option value="1:1">1:1 · Square social</option><option value="4:5">4:5 · Portrait social</option></select><label class="field-label" for="export-size">Resolution</label><select id="export-size"></select><label class="field-label" for="route-color">Route color</label><div class="color-row"><input id="route-color" type="color" value="#f5f7f6"><span id="color-value">#F5F7F6</span></div><label class="field-label" for="line-width">Line thickness <span id="line-width-value">5 px</span></label><input id="line-width" type="range" min="1" max="18" value="5"><label class="marker-option"><input id="show-markers" type="checkbox"><span>Show start and finish dots</span></label><p class="dialog-note">Only the route is drawn. Background stays fully transparent. Large sizes may use significant memory.</p><button id="save-settings" class="primary-button dialog-save" type="button">Save export settings</button></form></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script src="app.js"></script>
+</body>
+</html>
